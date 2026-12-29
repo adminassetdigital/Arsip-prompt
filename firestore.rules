@@ -1,0 +1,201 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared hardened primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidCategory(category) {
+      return category is string && category in [
+        'Umum',
+        'Menulis',
+        'Pemrograman',
+        'Desain',
+        'Pemasaran',
+        'Riset',
+        'Produktivitas'
+      ];
+    }
+
+    function isValidTags(tags) {
+      return tags is list &&
+        tags.size() <= 10 &&
+        (tags.size() == 0 || (tags[0] is string && tags[0].size() >= 1 && tags[0].size() <= 32));
+    }
+
+    function isValidCollectionRef(collectionId) {
+      return collectionId is string && (
+        collectionId == '' || (
+          isValidId(collectionId) &&
+          exists(/databases/$(database)/documents/collections/$(collectionId)) &&
+          get(/databases/$(database)/documents/collections/$(collectionId)).data.ownerId == request.auth.uid
+        )
+      );
+    }
+
+    function isValidPrompt(data) {
+      return data.keys().hasAll([
+        'ownerId',
+        'title',
+        'content',
+        'description',
+        'category',
+        'targetModel',
+        'collectionId',
+        'tags',
+        'isFavorite',
+        'usageCount',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId',
+        'title',
+        'content',
+        'description',
+        'category',
+        'targetModel',
+        'collectionId',
+        'tags',
+        'isFavorite',
+        'usageCount',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId) &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+      data.content is string && data.content.size() >= 1 && data.content.size() <= 20000 &&
+      data.description is string && data.description.size() <= 500 &&
+      isValidCategory(data.category) &&
+      data.targetModel is string && data.targetModel.size() <= 80 &&
+      data.collectionId is string && data.collectionId.size() <= 128 &&
+      (data.collectionId == '' || isValidId(data.collectionId)) &&
+      isValidTags(data.tags) &&
+      data.isFavorite is bool &&
+      data.usageCount is int && data.usageCount >= 0 && data.usageCount <= 1000000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidCollection(data) {
+      return data.keys().hasAll([
+        'ownerId',
+        'name',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId',
+        'name',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId) &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    // Personal saved prompts
+    match /prompts/{promptId} {
+      allow get: if isVerifiedUser() && isValidId(promptId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(promptId) &&
+        isValidPrompt(incoming()) &&
+        incoming().usageCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isValidCollectionRef(incoming().collectionId);
+
+      allow update: if isVerifiedUser() &&
+        isValidId(promptId) &&
+        isValidPrompt(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action: Edit prompt content and metadata
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'content',
+              'description',
+              'category',
+              'targetModel',
+              'collectionId',
+              'tags',
+              'updatedAt'
+            ]) &&
+            (
+              incoming().collectionId == existing().collectionId ||
+              isValidCollectionRef(incoming().collectionId)
+            )
+          ) ||
+          // Action: Toggle favorite flag
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['isFavorite', 'updatedAt'])
+          ) ||
+          // Action: Increment copy/usage counter
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'updatedAt']) &&
+            incoming().usageCount == existing().usageCount + 1
+          ) ||
+          // Action: Unlink deleted collection
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['collectionId', 'updatedAt']) &&
+            incoming().collectionId == ''
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(promptId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Personal prompt collections / folders
+    match /collections/{collectionId} {
+      allow get: if isVerifiedUser() && isValidId(collectionId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(collectionId) &&
+        isValidCollection(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(collectionId) &&
+        isValidCollection(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+
+      allow delete: if isVerifiedUser() && isValidId(collectionId) && existing().ownerId == request.auth.uid;
+    }
+  }
+}

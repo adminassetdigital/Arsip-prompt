@@ -1,0 +1,144 @@
+{
+  "entities": {
+    "Prompt": {
+      "title": "Prompt",
+      "description": "A saved prompt template owned by a single authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the user who owns this prompt.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Short descriptive title of the prompt.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "content": {
+          "type": "string",
+          "description": "Full prompt text body, optionally containing {{variabel}} placeholders.",
+          "minLength": 1,
+          "maxLength": 20000
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional brief usage notes for the prompt.",
+          "maxLength": 500
+        },
+        "category": {
+          "type": "string",
+          "description": "Primary category classification for the prompt.",
+          "enum": [
+            "Umum",
+            "Menulis",
+            "Pemrograman",
+            "Desain",
+            "Pemasaran",
+            "Riset",
+            "Produktivitas"
+          ]
+        },
+        "targetModel": {
+          "type": "string",
+          "description": "Intended AI model or platform label (e.g. Gemini, ChatGPT, Claude, Midjourney).",
+          "maxLength": 80
+        },
+        "collectionId": {
+          "type": "string",
+          "description": "Optional custom collection document ID, or empty string if unassigned.",
+          "maxLength": 128
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 10 short lowercase keyword tags for filtering."
+        },
+        "isFavorite": {
+          "type": "boolean",
+          "description": "Whether the prompt is starred/pinned by its owner."
+        },
+        "usageCount": {
+          "type": "number",
+          "description": "Number of times this prompt has been copied by its owner."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the prompt was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the prompt was last modified."
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "content",
+        "description",
+        "category",
+        "targetModel",
+        "collectionId",
+        "tags",
+        "isFavorite",
+        "usageCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Collection": {
+      "title": "Collection",
+      "description": "A user-defined folder for organizing saved prompts.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the user who owns this collection.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the collection.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the collection was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the collection was last renamed."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/prompts/{promptId}": {
+      "schema": {
+        "$ref": "#/entities/Prompt"
+      },
+      "description": "Stores personal prompt documents strictly isolated by ownerId."
+    },
+    "/collections/{collectionId}": {
+      "schema": {
+        "$ref": "#/entities/Collection"
+      },
+      "description": "Stores personal folder/collection documents strictly isolated by ownerId."
+    }
+  }
+}

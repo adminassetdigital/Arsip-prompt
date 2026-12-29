@@ -1,0 +1,6 @@
+{
+  "name": "Arsip Prompt",
+  "description": "Ruang kerja pribadi untuk menyimpan, mengelompokkan, dan menggunakan kembali prompt AI dengan database Firebase Firestore.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
