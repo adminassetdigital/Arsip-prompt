@@ -299,6 +299,10 @@ export default function App() {
         setAuthError(null);
       } else if (code === 'auth/popup-blocked') {
         setAuthError('Jendela masuk diblokir browser. Izinkan pop-up untuk situs ini lalu coba lagi.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `Domain "${window.location.hostname}" belum terdaftar di Firebase Authentication. Tambahkan domain ini di menu Authentication > Settings > Authorized domains pada Firebase Console.`,
+        );
       } else {
         setAuthError('Gagal masuk dengan Google. Silakan coba kembali.');
       }
