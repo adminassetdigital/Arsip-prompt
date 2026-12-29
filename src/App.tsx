@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
+  ArrowRight,
   BookOpen,
   Download,
   LayoutGrid,
@@ -14,25 +15,33 @@ import { auth, googleProvider } from './lib/firebase';
 import {
   type ActiveFilter,
   type CollectionRecord,
+  type LegacyPromptRecord,
   PROMPT_CATEGORIES,
+  type ProjectInput,
+  type ProjectRecord,
   type PromptCategory,
-  type PromptInput,
-  type PromptRecord,
+  type PromptEntryInput,
+  type PromptEntryRecord,
   type SortOption,
   type ViewMode,
 } from './lib/schema';
 import {
+  addEntryToProject,
   createCollection,
-  createPrompt,
+  createProjectWithEntries,
   deleteCollectionAndUnlink,
-  deletePrompt,
-  incrementPromptUsage,
+  deleteEntryFromProject,
+  deleteProjectWithEntries,
+  fetchLegacyPrompts,
+  fetchProjectEntries,
+  incrementEntryAndProjectUsage,
+  migrateLegacyPromptsToProjects,
   renameCollection,
-  seedStarterPrompts,
+  seedStarterProjects,
   subscribeCollections,
-  subscribePrompts,
-  togglePromptFavorite,
-  updatePrompt,
+  subscribeProjects,
+  toggleProjectFavorite,
+  updateProjectWithEntries,
 } from './lib/promptService';
 import { AuthGate } from './components/AuthGate';
 import { ConfirmDialog } from './components/ConfirmDialog';
@@ -87,8 +96,15 @@ export default function App() {
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  const [prompts, setPrompts] = useState<PromptRecord[]>([]);
+  const [projects, setProjects] = useState<ProjectRecord[]>([]);
+  const [entriesByProject, setEntriesByProject] = useState<
+    Record<string, PromptEntryRecord[]>
+  >({});
+  const [loadingEntriesMap, setLoadingEntriesMap] = useState<Record<string, boolean>>({});
   const [collections, setCollections] = useState<CollectionRecord[]>([]);
+  const [legacyPrompts, setLegacyPrompts] = useState<LegacyPromptRecord[]>([]);
+  const [migrating, setMigrating] = useState(false);
+
   const [loadingData, setLoadingData] = useState(true);
   const [fatalError, setFatalError] = useState<Error | null>(null);
 
@@ -97,20 +113,25 @@ export default function App() {
   const [sortOption, setSortOption] = useState<SortOption>('updatedAt');
   const [sidebarOpenMobile, setSidebarOpenMobile] = useState(false);
 
-  const [selectedPromptId, setSelectedPromptId] = useState<string | null>(null);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
-  const [editingPrompt, setEditingPrompt] = useState<PromptRecord | null>(null);
-  const [savingPrompt, setSavingPrompt] = useState(false);
+  const [editingProject, setEditingProject] = useState<ProjectRecord | null>(null);
+  const [savingProject, setSavingProject] = useState(false);
   const [seeding, setSeeding] = useState(false);
 
-  const [deletePromptTarget, setDeletePromptTarget] = useState<PromptRecord | null>(null);
+  const [deleteProjectTarget, setDeleteProjectTarget] = useState<ProjectRecord | null>(null);
+  const [deleteEntryTarget, setDeleteEntryTarget] = useState<{
+    project: ProjectRecord;
+    entry: PromptEntryRecord;
+  } | null>(null);
   const [deleteCollectionTarget, setDeleteCollectionTarget] =
     useState<CollectionRecord | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedEntryId, setCopiedEntryId] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const loadedProjectIdsRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((text: string, tone: 'success' | 'error' = 'success') => {
     if (toastTimerRef.current) {
@@ -144,10 +165,14 @@ export default function App() {
       setUser(nextUser);
       setAuthReady(true);
       if (!nextUser) {
-        setPrompts([]);
+        setProjects([]);
+        setEntriesByProject({});
+        setLoadingEntriesMap({});
         setCollections([]);
+        setLegacyPrompts([]);
+        loadedProjectIdsRef.current.clear();
         setLoadingData(false);
-        setSelectedPromptId(null);
+        setSelectedProjectId(null);
       }
     });
     return unsubscribe;
@@ -155,24 +180,41 @@ export default function App() {
 
   const uid = user?.uid ?? null;
 
+  const refreshProjectEntries = useCallback(
+    async (projectId: string) => {
+      if (!uid) return;
+      setLoadingEntriesMap((prev) => ({ ...prev, [projectId]: true }));
+      try {
+        const items = await fetchProjectEntries(uid, projectId);
+        setEntriesByProject((prev) => ({ ...prev, [projectId]: items }));
+        loadedProjectIdsRef.current.add(projectId);
+      } catch (err) {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      } finally {
+        setLoadingEntriesMap((prev) => ({ ...prev, [projectId]: false }));
+      }
+    },
+    [uid],
+  );
+
   useEffect(() => {
     if (!authReady || !uid) return;
     setLoadingData(true);
 
-    let promptsLoaded = false;
+    let projectsLoaded = false;
     let collectionsLoaded = false;
 
     const markReady = () => {
-      if (promptsLoaded && collectionsLoaded) {
+      if (projectsLoaded && collectionsLoaded) {
         setLoadingData(false);
       }
     };
 
-    const unsubPrompts = subscribePrompts(
+    const unsubProjects = subscribeProjects(
       uid,
       (items) => {
-        setPrompts(items);
-        promptsLoaded = true;
+        setProjects(items);
+        projectsLoaded = true;
         markReady();
       },
       (err) => {
@@ -194,13 +236,32 @@ export default function App() {
       },
     );
 
+    // Check once for legacy single-prompt records so user can migrate in one click
+    fetchLegacyPrompts(uid).then((items) => {
+      setLegacyPrompts(items);
+    });
+
     return () => {
-      unsubPrompts();
+      unsubProjects();
       unsubCollections();
     };
   }, [authReady, uid]);
 
-  // Surface Firestore listener failures cleanly to the ErrorBoundary
+  // Fetch entries subcollection once for any newly discovered project so inline Copy works right on cards
+  useEffect(() => {
+    if (!uid || projects.length === 0) return;
+
+    const missing = projects.filter(
+      (p) => Boolean(p.createdAt) && !loadedProjectIdsRef.current.has(p.id),
+    );
+    if (missing.length === 0) return;
+
+    missing.forEach((p) => {
+      loadedProjectIdsRef.current.add(p.id);
+      void refreshProjectEntries(p.id);
+    });
+  }, [uid, projects, refreshProjectEntries]);
+
   if (fatalError) {
     throw fatalError;
   }
@@ -218,38 +279,38 @@ export default function App() {
     for (const cat of PROMPT_CATEGORIES) {
       counts[cat] = 0;
     }
-    for (const p of prompts) {
+    for (const p of projects) {
       if (counts[p.category] !== undefined) {
         counts[p.category] += 1;
       }
     }
     return counts;
-  }, [prompts]);
+  }, [projects]);
 
   const collectionCounts = useMemo(() => {
     const counts: Record<string, number> = {};
-    for (const p of prompts) {
+    for (const p of projects) {
       if (p.collectionId) {
         counts[p.collectionId] = (counts[p.collectionId] ?? 0) + 1;
       }
     }
     return counts;
-  }, [prompts]);
+  }, [projects]);
 
   const favoriteCount = useMemo(
-    () => prompts.reduce((acc, p) => acc + (p.isFavorite ? 1 : 0), 0),
-    [prompts],
+    () => projects.reduce((acc, p) => acc + (p.isFavorite ? 1 : 0), 0),
+    [projects],
   );
 
-  const selectedPrompt = useMemo(
-    () => prompts.find((p) => p.id === selectedPromptId) ?? null,
-    [prompts, selectedPromptId],
+  const selectedProject = useMemo(
+    () => projects.find((p) => p.id === selectedProjectId) ?? null,
+    [projects, selectedProjectId],
   );
 
-  const filteredPrompts = useMemo(() => {
+  const filteredProjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
 
-    const list = prompts.filter((p) => {
+    const list = projects.filter((p) => {
       if (activeFilter.type === 'favorites' && !p.isFavorite) return false;
       if (activeFilter.type === 'category' && p.category !== activeFilter.category) return false;
       if (activeFilter.type === 'collection' && p.collectionId !== activeFilter.collectionId) {
@@ -257,14 +318,20 @@ export default function App() {
       }
 
       if (!q) return true;
-      return (
+      const entries = entriesByProject[p.id] ?? [];
+      const matchesProject =
         p.title.toLowerCase().includes(q) ||
-        p.content.toLowerCase().includes(q) ||
         p.description.toLowerCase().includes(q) ||
         p.targetModel.toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q) ||
-        p.tags.some((t) => t.toLowerCase().includes(q))
+        p.tags.some((t) => t.toLowerCase().includes(q));
+      const matchesEntry = entries.some(
+        (e) =>
+          e.title.toLowerCase().includes(q) ||
+          e.description.toLowerCase().includes(q) ||
+          e.content.toLowerCase().includes(q),
       );
+      return matchesProject || matchesEntry;
     });
 
     list.sort((a, b) => {
@@ -279,10 +346,10 @@ export default function App() {
     });
 
     return list;
-  }, [prompts, activeFilter, searchQuery, sortOption]);
+  }, [projects, entriesByProject, activeFilter, searchQuery, sortOption]);
 
   const activeTitle = useMemo(() => {
-    if (activeFilter.type === 'all') return 'Semua Prompt';
+    if (activeFilter.type === 'all') return 'Semua Project';
     if (activeFilter.type === 'favorites') return 'Favorit';
     if (activeFilter.type === 'category') return activeFilter.category;
     return collectionMap.get(activeFilter.collectionId) ?? 'Koleksi';
@@ -316,58 +383,82 @@ export default function App() {
   };
 
   const handleOpenCreate = () => {
-    setEditingPrompt(null);
+    setEditingProject(null);
     setFormOpen(true);
   };
 
-  const handleOpenEdit = (prompt: PromptRecord) => {
-    setEditingPrompt(prompt);
+  const handleOpenEdit = async (project: ProjectRecord) => {
+    if (!entriesByProject[project.id]) {
+      await refreshProjectEntries(project.id);
+    }
+    setEditingProject(project);
     setFormOpen(true);
   };
 
-  const handleSavePrompt = async (input: PromptInput) => {
+  const handleSaveProject = async (input: ProjectInput, existingEntryIds: string[]) => {
     if (!uid) return;
-    setSavingPrompt(true);
+    setSavingProject(true);
     try {
-      if (editingPrompt) {
-        await updatePrompt(editingPrompt.id, input);
-        showToast('Perubahan prompt berhasil disimpan.');
+      if (editingProject) {
+        await updateProjectWithEntries(uid, editingProject.id, input, existingEntryIds);
+        await refreshProjectEntries(editingProject.id);
+        showToast('Perubahan project berhasil disimpan.');
       } else {
-        const newId = await createPrompt(uid, input);
-        setSelectedPromptId(newId);
-        showToast('Prompt baru berhasil disimpan ke Firebase.');
+        const newProjectId = await createProjectWithEntries(uid, input);
+        loadedProjectIdsRef.current.add(newProjectId);
+        await refreshProjectEntries(newProjectId);
+        setSelectedProjectId(newProjectId);
+        showToast('Project baru beserta semua prompt berhasil disimpan.');
       }
       setFormOpen(false);
-      setEditingPrompt(null);
+      setEditingProject(null);
     } catch (err) {
-      showToast('Gagal menyimpan prompt. Periksa kembali isian Anda.', 'error');
+      showToast('Gagal menyimpan project. Periksa kembali isian Anda.', 'error');
       throw err;
     } finally {
-      setSavingPrompt(false);
+      setSavingProject(false);
     }
   };
 
-  const handleDuplicatePrompt = async (prompt: PromptRecord) => {
+  const handleDuplicateProject = async (project: ProjectRecord) => {
     if (!uid) return;
+    const sourceEntries =
+      entriesByProject[project.id] ?? (await fetchProjectEntries(uid, project.id));
+
+    if (sourceEntries.length === 0) {
+      showToast('Tidak ada prompt yang dapat diduplikasi.', 'error');
+      return;
+    }
+
     try {
-      const duplicatedId = await createPrompt(uid, {
-        title: `${prompt.title} (Salinan)`.slice(0, 120),
-        content: prompt.content,
-        description: prompt.description,
-        category: prompt.category,
-        targetModel: prompt.targetModel,
-        collectionId: prompt.collectionId,
-        tags: prompt.tags,
+      const dupId = await createProjectWithEntries(uid, {
+        title: `${project.title} (Salinan)`.slice(0, 120),
+        description: project.description,
+        category: project.category,
+        targetModel: project.targetModel,
+        collectionId: project.collectionId,
+        tags: project.tags,
         isFavorite: false,
+        entries: sourceEntries.map((e) => ({
+          title: e.title,
+          description: e.description,
+          content: e.content,
+        })),
       });
-      setSelectedPromptId(duplicatedId);
-      showToast('Prompt berhasil diduplikasi.');
+      loadedProjectIdsRef.current.add(dupId);
+      await refreshProjectEntries(dupId);
+      setSelectedProjectId(dupId);
+      showToast('Project berhasil diduplikasi.');
     } catch {
-      showToast('Gagal menduplikasi prompt.', 'error');
+      showToast('Gagal menduplikasi project.', 'error');
     }
   };
 
-  const handleCopyPromptText = async (prompt: PromptRecord, textToCopy: string) => {
+  const handleCopyEntryText = async (
+    project: ProjectRecord,
+    entry: PromptEntryRecord,
+    textToCopy: string,
+  ) => {
     let copiedOk = false;
     if (navigator.clipboard?.writeText) {
       try {
@@ -385,38 +476,96 @@ export default function App() {
       return;
     }
 
-    setCopiedId(prompt.id);
+    setCopiedEntryId(entry.id);
     window.setTimeout(() => {
-      setCopiedId((prev) => (prev === prompt.id ? null : prev));
+      setCopiedEntryId((prev) => (prev === entry.id ? null : prev));
     }, 1800);
-    showToast('Prompt disalin ke papan klip.');
+    showToast(`"${entry.title}" disalin ke papan klip.`);
 
     try {
-      await incrementPromptUsage(prompt.id);
+      await incrementEntryAndProjectUsage(project.id, entry.id);
+      setEntriesByProject((prev) => ({
+        ...prev,
+        [project.id]: (prev[project.id] ?? []).map((item) =>
+          item.id === entry.id ? { ...item, usageCount: item.usageCount + 1 } : item,
+        ),
+      }));
     } catch {
-      // Usage counter failure should not undo successful clipboard copy
+      // Usage counter failure should not undo clipboard copy
     }
   };
 
-  const handleToggleFavorite = async (prompt: PromptRecord) => {
+  const handleAddEntryToProject = async (
+    project: ProjectRecord,
+    entryInput: PromptEntryInput,
+  ) => {
+    if (!uid) return;
+    const currentEntries = entriesByProject[project.id] ?? [];
     try {
-      await togglePromptFavorite(prompt.id, !prompt.isFavorite);
+      await addEntryToProject(
+        uid,
+        project.id,
+        entryInput,
+        currentEntries.length,
+        currentEntries.length || project.promptCount,
+      );
+      await refreshProjectEntries(project.id);
+      showToast('Prompt baru ditambahkan ke project.');
+    } catch (err) {
+      showToast('Gagal menambahkan prompt.', 'error');
+      throw err;
+    }
+  };
+
+  const handleConfirmDeleteEntry = async () => {
+    if (!deleteEntryTarget || deleting) return;
+    setDeleting(true);
+    try {
+      const { project, entry } = deleteEntryTarget;
+      const remaining = (entriesByProject[project.id] ?? []).filter(
+        (item) => item.id !== entry.id,
+      );
+      await deleteEntryFromProject(project.id, entry.id, remaining);
+      await refreshProjectEntries(project.id);
+      setDeleteEntryTarget(null);
+      showToast('Prompt dihapus dari project.');
+    } catch {
+      showToast('Gagal menghapus prompt.', 'error');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleToggleFavorite = async (project: ProjectRecord) => {
+    try {
+      await toggleProjectFavorite(project.id, !project.isFavorite);
     } catch {
       showToast('Gagal memperbarui status favorit.', 'error');
     }
   };
 
-  const handleConfirmDeletePrompt = async () => {
-    if (!deletePromptTarget || deleting) return;
+  const handleConfirmDeleteProject = async () => {
+    if (!deleteProjectTarget || deleting || !uid) return;
     setDeleting(true);
     try {
-      const targetId = deletePromptTarget.id;
-      await deletePrompt(targetId);
-      if (selectedPromptId === targetId) setSelectedPromptId(null);
-      setDeletePromptTarget(null);
-      showToast('Prompt telah dihapus.');
+      const targetId = deleteProjectTarget.id;
+      const loadedEntries =
+        entriesByProject[targetId] ?? (await fetchProjectEntries(uid, targetId));
+      await deleteProjectWithEntries(
+        targetId,
+        loadedEntries.map((e) => e.id),
+      );
+      loadedProjectIdsRef.current.delete(targetId);
+      setEntriesByProject((prev) => {
+        const next = { ...prev };
+        delete next[targetId];
+        return next;
+      });
+      if (selectedProjectId === targetId) setSelectedProjectId(null);
+      setDeleteProjectTarget(null);
+      showToast('Project beserta seluruh prompt di dalamnya telah dihapus.');
     } catch {
-      showToast('Gagal menghapus prompt.', 'error');
+      showToast('Gagal menghapus project.', 'error');
     } finally {
       setDeleting(false);
     }
@@ -446,13 +595,13 @@ export default function App() {
     setDeleting(true);
     try {
       const colId = deleteCollectionTarget.id;
-      const affectedIds = prompts.filter((p) => p.collectionId === colId).map((p) => p.id);
+      const affectedIds = projects.filter((p) => p.collectionId === colId).map((p) => p.id);
       await deleteCollectionAndUnlink(colId, affectedIds);
       if (activeFilter.type === 'collection' && activeFilter.collectionId === colId) {
         setActiveFilter({ type: 'all' });
       }
       setDeleteCollectionTarget(null);
-      showToast('Koleksi dihapus. Prompt di dalamnya tetap tersimpan.');
+      showToast('Koleksi dihapus. Project di dalamnya tetap tersimpan.');
     } catch {
       showToast('Gagal menghapus koleksi.', 'error');
     } finally {
@@ -460,39 +609,58 @@ export default function App() {
     }
   };
 
-  const handleSeedStarterPrompts = async () => {
+  const handleSeedStarterProjects = async () => {
     if (!uid || seeding) return;
     setSeeding(true);
     try {
-      await seedStarterPrompts(uid);
-      showToast('5 contoh prompt berhasil ditambahkan.');
+      await seedStarterProjects(uid);
+      showToast('3 contoh project berhasil ditambahkan.');
     } catch {
-      showToast('Gagal memuat contoh prompt.', 'error');
+      showToast('Gagal memuat contoh project.', 'error');
     } finally {
       setSeeding(false);
     }
   };
 
+  const handleMigrateLegacy = async () => {
+    if (!uid || legacyPrompts.length === 0 || migrating) return;
+    setMigrating(true);
+    try {
+      const count = await migrateLegacyPromptsToProjects(uid, legacyPrompts);
+      setLegacyPrompts([]);
+      showToast(`${count} prompt lama berhasil dipindahkan ke format project.`);
+    } catch {
+      showToast('Gagal memindahkan prompt lama.', 'error');
+    } finally {
+      setMigrating(false);
+    }
+  };
+
   const handleExportJson = () => {
-    if (prompts.length === 0) {
-      showToast('Belum ada prompt untuk diekspor.', 'error');
+    if (projects.length === 0) {
+      showToast('Belum ada project untuk diekspor.', 'error');
       return;
     }
 
     const payload = {
       exportedAt: new Date().toISOString(),
-      totalPrompts: prompts.length,
+      totalProjects: projects.length,
       collections: collections.map((c) => ({ id: c.id, name: c.name })),
-      prompts: prompts.map((p) => ({
+      projects: projects.map((p) => ({
         title: p.title,
+        description: p.description,
         category: p.category,
         targetModel: p.targetModel,
         collection: p.collectionId ? (collectionMap.get(p.collectionId) ?? '') : '',
-        description: p.description,
         tags: p.tags,
         isFavorite: p.isFavorite,
         usageCount: p.usageCount,
-        content: p.content,
+        prompts: (entriesByProject[p.id] ?? []).map((e) => ({
+          title: e.title,
+          description: e.description,
+          content: e.content,
+          usageCount: e.usageCount,
+        })),
       })),
     };
 
@@ -538,7 +706,7 @@ export default function App() {
         onCloseMobile={() => setSidebarOpenMobile(false)}
         activeFilter={activeFilter}
         onSelectFilter={setActiveFilter}
-        totalCount={prompts.length}
+        totalCount={projects.length}
         favoriteCount={favoriteCount}
         categoryCounts={categoryCounts}
         collections={collections}
@@ -567,7 +735,7 @@ export default function App() {
                 {activeTitle}
               </h1>
               <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap shrink-0">
-                {filteredPrompts.length} prompt
+                {filteredProjects.length} project
               </span>
             </div>
           </div>
@@ -578,12 +746,35 @@ export default function App() {
             className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            Tambah Prompt
+            Tambah Project
           </button>
         </header>
 
         <main className="flex-1 w-full max-w-6xl mx-auto px-5 sm:px-8 py-6 space-y-6">
-          {/* Toolbar: Search, sort, view mode, export */}
+          {/* Optional one-click migration banner for legacy single prompts */}
+          {legacyPrompts.length > 0 && (
+            <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <div>
+                <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Ditemukan {legacyPrompts.length} prompt versi lama
+                </p>
+                <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                  Pindahkan ke format project agar seluruh arsip Anda berada di satu tampilan yang rapi.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleMigrateLegacy}
+                disabled={migrating}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+              >
+                {migrating ? 'Memindahkan...' : 'Pindahkan ke Project'}
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </section>
+          )}
+
+          {/* Toolbar */}
           <div className="flex flex-col md:flex-row md:items-center gap-3">
             <div className="relative flex-1 min-w-0">
               <Search
@@ -594,7 +785,7 @@ export default function App() {
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari judul, isi prompt, model, atau tag..."
+                placeholder="Cari project, judul prompt, deskripsi, isi, atau tag..."
                 className="w-full pl-10 pr-9 py-2.5 text-sm rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none"
               />
               {searchQuery && (
@@ -613,7 +804,7 @@ export default function App() {
               <select
                 value={sortOption}
                 onChange={(e) => setSortOption(e.target.value as SortOption)}
-                aria-label="Urutkan prompt"
+                aria-label="Urutkan project"
                 className="px-3 py-2.5 text-xs font-medium rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 focus:border-teal-600 focus:outline-none cursor-pointer"
               >
                 <option value="updatedAt">Terbaru Diubah</option>
@@ -654,12 +845,12 @@ export default function App() {
                 </button>
               </div>
 
-              {prompts.length > 0 && (
+              {projects.length > 0 && (
                 <button
                   type="button"
                   onClick={handleExportJson}
                   className="inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-medium rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  title="Unduh cadangan seluruh prompt dalam format JSON"
+                  title="Unduh cadangan seluruh project dalam format JSON"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">Ekspor JSON</span>
@@ -670,26 +861,26 @@ export default function App() {
 
           {/* Content States */}
           {loadingData ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {Array.from({ length: 6 }).map((_, idx) => (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {Array.from({ length: 4 }).map((_, idx) => (
                 <div
                   key={idx}
-                  className="h-44 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 animate-pulse space-y-3"
+                  className="h-56 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 animate-pulse space-y-3"
                 >
                   <div className="h-4 w-2/3 rounded bg-slate-200 dark:bg-slate-800" />
                   <div className="h-3 w-1/2 rounded bg-slate-100 dark:bg-slate-800/70" />
-                  <div className="h-12 w-full rounded bg-slate-100 dark:bg-slate-800/60" />
+                  <div className="h-20 w-full rounded bg-slate-100 dark:bg-slate-800/60" />
                 </div>
               ))}
             </div>
-          ) : prompts.length === 0 ? (
+          ) : projects.length === 0 ? (
             <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-6 py-16 text-center">
               <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-                Arsip prompt Anda masih kosong
+                Belum ada project prompt tersimpan
               </h2>
               <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-                Mulai simpan prompt yang sering Anda pakai ke Firebase agar rapi, mudah dicari,
-                dan bisa digunakan ulang kapan saja.
+                Buat satu project berisi beberapa prompt terkait lengkap dengan deskripsi singkat
+                dan tombol salin di tiap prompt.
               </p>
               <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
                 <button
@@ -698,23 +889,23 @@ export default function App() {
                   className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 dark:bg-teal-600 dark:hover:bg-teal-500 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
-                  Tambah Prompt Pertama
+                  Buat Project Pertama
                 </button>
                 <button
                   type="button"
-                  onClick={handleSeedStarterPrompts}
+                  onClick={handleSeedStarterProjects}
                   disabled={seeding}
                   className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
                 >
                   <BookOpen className="w-4 h-4" />
-                  {seeding ? 'Memuat contoh...' : 'Isi 5 Contoh Prompt'}
+                  {seeding ? 'Memuat contoh...' : 'Isi 3 Contoh Project'}
                 </button>
               </div>
             </section>
-          ) : filteredPrompts.length === 0 ? (
+          ) : filteredProjects.length === 0 ? (
             <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl px-6 py-14 text-center">
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Tidak ada prompt yang cocok
+                Tidak ada project yang cocok
               </h2>
               <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
                 Coba ubah kata kunci pencarian atau pilih kategori lain.
@@ -728,40 +919,44 @@ export default function App() {
                   }}
                   className="mt-5 px-4 py-2 text-sm font-medium text-teal-700 dark:text-teal-400 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  Tampilkan Semua Prompt
+                  Tampilkan Semua Project
                 </button>
               )}
             </section>
           ) : viewMode === 'list' ? (
             <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-              {filteredPrompts.map((prompt) => (
+              {filteredProjects.map((project) => (
                 <PromptCard
-                  key={prompt.id}
-                  prompt={prompt}
+                  key={project.id}
+                  project={project}
+                  entries={entriesByProject[project.id] ?? []}
+                  loadingEntries={Boolean(loadingEntriesMap[project.id])}
                   collectionName={
-                    prompt.collectionId ? (collectionMap.get(prompt.collectionId) ?? null) : null
+                    project.collectionId ? (collectionMap.get(project.collectionId) ?? null) : null
                   }
                   viewMode="list"
-                  copied={copiedId === prompt.id}
-                  onOpen={(p) => setSelectedPromptId(p.id)}
-                  onCopy={(p) => handleCopyPromptText(p, p.content)}
+                  copiedEntryId={copiedEntryId}
+                  onOpen={(p) => setSelectedProjectId(p.id)}
+                  onCopyEntry={(p, e) => handleCopyEntryText(p, e, e.content)}
                   onToggleFavorite={handleToggleFavorite}
                 />
               ))}
             </section>
           ) : (
-            <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {filteredPrompts.map((prompt) => (
+            <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {filteredProjects.map((project) => (
                 <PromptCard
-                  key={prompt.id}
-                  prompt={prompt}
+                  key={project.id}
+                  project={project}
+                  entries={entriesByProject[project.id] ?? []}
+                  loadingEntries={Boolean(loadingEntriesMap[project.id])}
                   collectionName={
-                    prompt.collectionId ? (collectionMap.get(prompt.collectionId) ?? null) : null
+                    project.collectionId ? (collectionMap.get(project.collectionId) ?? null) : null
                   }
                   viewMode="grid"
-                  copied={copiedId === prompt.id}
-                  onOpen={(p) => setSelectedPromptId(p.id)}
-                  onCopy={(p) => handleCopyPromptText(p, p.content)}
+                  copiedEntryId={copiedEntryId}
+                  onOpen={(p) => setSelectedProjectId(p.id)}
+                  onCopyEntry={(p, e) => handleCopyEntryText(p, e, e.content)}
                   onToggleFavorite={handleToggleFavorite}
                 />
               ))}
@@ -771,52 +966,73 @@ export default function App() {
       </div>
 
       <PromptDetailDrawer
-        prompt={selectedPrompt}
+        project={selectedProject}
+        entries={selectedProject ? (entriesByProject[selectedProject.id] ?? []) : []}
+        loadingEntries={selectedProject ? Boolean(loadingEntriesMap[selectedProject.id]) : false}
         collectionName={
-          selectedPrompt?.collectionId
-            ? (collectionMap.get(selectedPrompt.collectionId) ?? null)
+          selectedProject?.collectionId
+            ? (collectionMap.get(selectedProject.collectionId) ?? null)
             : null
         }
-        onClose={() => setSelectedPromptId(null)}
-        onCopyText={handleCopyPromptText}
+        copiedEntryId={copiedEntryId}
+        onClose={() => setSelectedProjectId(null)}
+        onCopyEntryText={handleCopyEntryText}
+        onAddEntry={handleAddEntryToProject}
+        onDeleteEntry={async (project, entry) => {
+          setDeleteEntryTarget({ project, entry });
+        }}
         onToggleFavorite={handleToggleFavorite}
-        onEdit={handleOpenEdit}
-        onDuplicate={handleDuplicatePrompt}
-        onRequestDelete={setDeletePromptTarget}
+        onEditProject={handleOpenEdit}
+        onDuplicateProject={handleDuplicateProject}
+        onRequestDeleteProject={setDeleteProjectTarget}
       />
 
       <PromptFormModal
         open={formOpen}
-        editingPrompt={editingPrompt}
+        editingProject={editingProject}
+        editingEntries={editingProject ? (entriesByProject[editingProject.id] ?? []) : []}
         defaultCollectionId={defaultCollectionId}
         collections={collections}
-        saving={savingPrompt}
+        saving={savingProject}
         onClose={() => {
-          if (!savingPrompt) {
+          if (!savingProject) {
             setFormOpen(false);
-            setEditingPrompt(null);
+            setEditingProject(null);
           }
         }}
-        onSubmit={handleSavePrompt}
+        onSubmit={handleSaveProject}
       />
 
       <ConfirmDialog
-        open={Boolean(deletePromptTarget)}
-        title="Hapus prompt ini?"
-        description={`Prompt "${deletePromptTarget?.title ?? ''}" akan dihapus secara permanen dari database Firebase Anda.`}
+        open={Boolean(deleteProjectTarget)}
+        title="Hapus project ini?"
+        description={`Project "${deleteProjectTarget?.title ?? ''}" beserta seluruh prompt di dalamnya akan dihapus secara permanen dari Firebase.`}
+        confirmLabel="Hapus Project"
+        destructive
+        loading={deleting}
+        onConfirm={handleConfirmDeleteProject}
+        onCancel={() => {
+          if (!deleting) setDeleteProjectTarget(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteEntryTarget)}
+        title="Hapus prompt dari project?"
+        description={`Prompt "${deleteEntryTarget?.entry.title ?? ''}" akan dihapus dari project "${deleteEntryTarget?.project.title ?? ''}".`}
         confirmLabel="Hapus Prompt"
         destructive
         loading={deleting}
-        onConfirm={handleConfirmDeletePrompt}
+        onConfirm={handleConfirmDeleteEntry}
         onCancel={() => {
-          if (!deleting) setDeletePromptTarget(null);
+          if (!deleting) setDeleteEntryTarget(null);
         }}
       />
 
       <ConfirmDialog
         open={Boolean(deleteCollectionTarget)}
         title="Hapus koleksi ini?"
-        description={`Koleksi "${deleteCollectionTarget?.name ?? ''}" akan dihapus. Prompt di dalamnya tidak ikut terhapus dan tetap muncul di Semua Prompt.`}
+        description={`Koleksi "${deleteCollectionTarget?.name ?? ''}" akan dihapus. Project di dalamnya tidak ikut terhapus dan tetap muncul di Semua Project.`}
         confirmLabel="Hapus Koleksi"
         destructive
         loading={deleting}

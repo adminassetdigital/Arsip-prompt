@@ -100,25 +100,50 @@ export function AuthGate({
             <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
               <div>
                 <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                  Ringkasan Artikel Terstruktur
+                  Alur Riset & Ringkasan Artikel
                 </h2>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Riset · Gemini · Variabel: {'{{teks_artikel}}'}
+                  Riset · Gemini · 2 prompt
                 </p>
               </div>
               <span className="text-xs font-medium text-teal-700 dark:text-teal-400 whitespace-nowrap shrink-0">
-                Contoh Format
+                Contoh Project
               </span>
             </div>
 
-            <div className="font-mono text-xs sm:text-[13px] leading-relaxed text-slate-700 dark:text-slate-300 whitespace-pre-wrap">
-              {'Bertindaklah sebagai analis riset. Ringkas teks berikut dalam bahasa Indonesia yang ringkas dan objektif.\n\n1. Gagasan Utama (maksimal 2 kalimat)\n2. 5 Poin Penting\n3. Fakta atau Angka Kunci\n\nTeks:\n'}
-              <span className="text-teal-700 dark:text-teal-400 font-medium">{'{{teks_artikel}}'}</span>
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+              <div className="py-3 first:pt-0 flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                    1. Ringkasan Eksekutif
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    Mengambil inti gagasan, fakta angka, dan poin utama dari teks panjang.
+                  </p>
+                </div>
+                <span className="px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0">
+                  Salin
+                </span>
+              </div>
+
+              <div className="py-3 last:pb-0 flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                    2. Daftar Pertanyaan Kritis
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    Mengidentifikasi celah informasi yang perlu diverifikasi ulang.
+                  </p>
+                </div>
+                <span className="px-2.5 py-1 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0">
+                  Salin
+                </span>
+              </div>
             </div>
 
             <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
-              <span>#ringkasan · #riset · #artikel</span>
-              <span>Siap disalin satu klik</span>
+              <span>#riset · #ringkasan · #artikel</span>
+              <span>Tiap prompt siap disalin</span>
             </div>
           </div>
         </div>

@@ -1,37 +1,31 @@
 {
   "entities": {
-    "Prompt": {
-      "title": "Prompt",
-      "description": "A saved prompt template owned by a single authenticated user.",
+    "Project": {
+      "title": "Project",
+      "description": "A prompt project owned by a single authenticated user, containing one or more ordered prompt entries in a subcollection.",
       "type": "object",
       "properties": {
         "ownerId": {
           "type": "string",
-          "description": "UID of the user who owns this prompt.",
+          "description": "UID of the user who owns this project.",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "title": {
           "type": "string",
-          "description": "Short descriptive title of the prompt.",
+          "description": "Short descriptive title of the project.",
           "minLength": 1,
           "maxLength": 120
         },
-        "content": {
-          "type": "string",
-          "description": "Full prompt text body, optionally containing {{variabel}} placeholders.",
-          "minLength": 1,
-          "maxLength": 20000
-        },
         "description": {
           "type": "string",
-          "description": "Optional brief usage notes for the prompt.",
+          "description": "Brief description explaining the goal or workflow of the project.",
           "maxLength": 500
         },
         "category": {
           "type": "string",
-          "description": "Primary category classification for the prompt.",
+          "description": "Primary category classification for the project.",
           "enum": [
             "Umum",
             "Menulis",
@@ -58,33 +52,104 @@
         },
         "isFavorite": {
           "type": "boolean",
-          "description": "Whether the prompt is starred/pinned by its owner."
+          "description": "Whether the project is starred/pinned by its owner."
+        },
+        "promptCount": {
+          "type": "number",
+          "description": "Number of prompt entries stored inside this project (1 to 50)."
         },
         "usageCount": {
           "type": "number",
-          "description": "Number of times this prompt has been copied by its owner."
+          "description": "Total number of times prompts inside this project have been copied."
         },
         "createdAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp when the prompt was created."
+          "description": "Server timestamp when the project was created."
         },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
-          "description": "Server timestamp when the prompt was last modified."
+          "description": "Server timestamp when the project was last modified."
         }
       },
       "required": [
         "ownerId",
         "title",
-        "content",
         "description",
         "category",
         "targetModel",
         "collectionId",
         "tags",
         "isFavorite",
+        "promptCount",
+        "usageCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PromptEntry": {
+      "title": "PromptEntry",
+      "description": "An individual prompt belonging to a parent Project.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the user who owns the parent project and this prompt entry.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Document ID of the parent Project.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Short label/title for this prompt step.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "description": "Brief description explaining what this specific prompt does.",
+          "maxLength": 500
+        },
+        "content": {
+          "type": "string",
+          "description": "Full prompt text body, optionally containing {{variabel}} placeholders.",
+          "minLength": 1,
+          "maxLength": 20000
+        },
+        "order": {
+          "type": "number",
+          "description": "Display order index within the parent project (0 to 1000)."
+        },
+        "usageCount": {
+          "type": "number",
+          "description": "Number of times this specific prompt entry has been copied."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the prompt entry was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the prompt entry was last modified."
+        }
+      },
+      "required": [
+        "ownerId",
+        "projectId",
+        "title",
+        "description",
+        "content",
+        "order",
         "usageCount",
         "createdAt",
         "updatedAt"
@@ -92,7 +157,7 @@
     },
     "Collection": {
       "title": "Collection",
-      "description": "A user-defined folder for organizing saved prompts.",
+      "description": "A user-defined folder for organizing prompt projects.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -125,20 +190,122 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "Prompt": {
+      "title": "Prompt",
+      "description": "Legacy single-prompt record retained for backward compatibility and one-click migration to Project format.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the user who owns this prompt.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Short descriptive title of the prompt.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "content": {
+          "type": "string",
+          "description": "Full prompt text body.",
+          "minLength": 1,
+          "maxLength": 20000
+        },
+        "description": {
+          "type": "string",
+          "description": "Brief usage notes for the prompt.",
+          "maxLength": 500
+        },
+        "category": {
+          "type": "string",
+          "description": "Primary category classification for the prompt.",
+          "enum": [
+            "Umum",
+            "Menulis",
+            "Pemrograman",
+            "Desain",
+            "Pemasaran",
+            "Riset",
+            "Produktivitas"
+          ]
+        },
+        "targetModel": {
+          "type": "string",
+          "description": "Intended AI model or platform label.",
+          "maxLength": 80
+        },
+        "collectionId": {
+          "type": "string",
+          "description": "Optional custom collection document ID, or empty string if unassigned.",
+          "maxLength": 128
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 10 short lowercase keyword tags."
+        },
+        "isFavorite": {
+          "type": "boolean",
+          "description": "Whether the prompt is starred by its owner."
+        },
+        "usageCount": {
+          "type": "number",
+          "description": "Number of times this prompt has been copied."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the prompt was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the prompt was last modified."
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "content",
+        "description",
+        "category",
+        "targetModel",
+        "collectionId",
+        "tags",
+        "isFavorite",
+        "usageCount",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
-    "/prompts/{promptId}": {
+    "/projects/{projectId}": {
       "schema": {
-        "$ref": "#/entities/Prompt"
+        "$ref": "#/entities/Project"
       },
-      "description": "Stores personal prompt documents strictly isolated by ownerId."
+      "description": "Stores prompt projects strictly isolated by ownerId."
+    },
+    "/projects/{projectId}/entries/{entryId}": {
+      "schema": {
+        "$ref": "#/entities/PromptEntry"
+      },
+      "description": "Stores ordered prompt entries belonging to a parent Project, enforced by Master Gate ownership check."
     },
     "/collections/{collectionId}": {
       "schema": {
         "$ref": "#/entities/Collection"
       },
       "description": "Stores personal folder/collection documents strictly isolated by ownerId."
+    },
+    "/prompts/{promptId}": {
+      "schema": {
+        "$ref": "#/entities/Prompt"
+      },
+      "description": "Legacy single-prompt documents retained for migration into /projects."
     }
   }
 }

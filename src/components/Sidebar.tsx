@@ -137,7 +137,7 @@ export function Sidebar({
           >
             <span className="flex items-center gap-2.5 truncate">
               <Layers className="w-4 h-4 shrink-0" aria-hidden="true" />
-              Semua Prompt
+              Semua Project
             </span>
             <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
               {totalCount}

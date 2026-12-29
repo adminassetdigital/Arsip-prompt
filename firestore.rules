@@ -56,6 +56,94 @@ service cloud.firestore {
       );
     }
 
+    function isProjectOwner(projectId) {
+      return exists(/databases/$(database)/documents/projects/$(projectId)) &&
+        get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+    }
+
+    function isProjectOwnerAfter(projectId) {
+      return existsAfter(/databases/$(database)/documents/projects/$(projectId)) &&
+        getAfter(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll([
+        'ownerId',
+        'title',
+        'description',
+        'category',
+        'targetModel',
+        'collectionId',
+        'tags',
+        'isFavorite',
+        'promptCount',
+        'usageCount',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId',
+        'title',
+        'description',
+        'category',
+        'targetModel',
+        'collectionId',
+        'tags',
+        'isFavorite',
+        'promptCount',
+        'usageCount',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId) &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+      data.description is string && data.description.size() <= 500 &&
+      isValidCategory(data.category) &&
+      data.targetModel is string && data.targetModel.size() <= 80 &&
+      data.collectionId is string && data.collectionId.size() <= 128 &&
+      (data.collectionId == '' || isValidId(data.collectionId)) &&
+      isValidTags(data.tags) &&
+      data.isFavorite is bool &&
+      data.promptCount is int && data.promptCount >= 0 && data.promptCount <= 50 &&
+      data.usageCount is int && data.usageCount >= 0 && data.usageCount <= 1000000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidPromptEntry(data, projectId) {
+      return data.keys().hasAll([
+        'ownerId',
+        'projectId',
+        'title',
+        'description',
+        'content',
+        'order',
+        'usageCount',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId',
+        'projectId',
+        'title',
+        'description',
+        'content',
+        'order',
+        'usageCount',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.ownerId is string && data.ownerId == request.auth.uid && isValidId(data.ownerId) &&
+      data.projectId is string && data.projectId == projectId && isValidId(data.projectId) &&
+      data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+      data.description is string && data.description.size() <= 500 &&
+      data.content is string && data.content.size() >= 1 && data.content.size() <= 20000 &&
+      data.order is int && data.order >= 0 && data.order <= 1000 &&
+      data.usageCount is int && data.usageCount >= 0 && data.usageCount <= 1000000 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
     function isValidPrompt(data) {
       return data.keys().hasAll([
         'ownerId',
@@ -119,7 +207,125 @@ service cloud.firestore {
       data.updatedAt is timestamp;
     }
 
-    // Personal saved prompts
+    // Prompt projects (each contains multiple prompt entries in /entries subcollection)
+    match /projects/{projectId} {
+      allow get: if isVerifiedUser() && isValidId(projectId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(projectId) &&
+        isValidProject(incoming()) &&
+        incoming().usageCount == 0 &&
+        incoming().promptCount >= 1 &&
+        incoming().promptCount <= 50 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isValidCollectionRef(incoming().collectionId);
+
+      allow update: if isVerifiedUser() &&
+        isValidId(projectId) &&
+        isValidProject(incoming()) &&
+        existing().ownerId == request.auth.uid &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action: Edit project metadata (and optionally synced promptCount)
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'description',
+              'category',
+              'targetModel',
+              'collectionId',
+              'tags',
+              'promptCount',
+              'updatedAt'
+            ]) &&
+            (
+              incoming().collectionId == existing().collectionId ||
+              isValidCollectionRef(incoming().collectionId)
+            )
+          ) ||
+          // Action: Toggle favorite flag
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['isFavorite', 'updatedAt'])
+          ) ||
+          // Action: Increment total copy/usage counter
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'updatedAt']) &&
+            incoming().usageCount == existing().usageCount + 1
+          ) ||
+          // Action: Update promptCount when adding/removing an entry directly
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['promptCount', 'updatedAt'])
+          ) ||
+          // Action: Unlink deleted collection
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['collectionId', 'updatedAt']) &&
+            incoming().collectionId == ''
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(projectId) && existing().ownerId == request.auth.uid;
+
+      // Prompt entries inside a project (Master Gate enforced against parent project)
+      match /entries/{entryId} {
+        allow get: if isVerifiedUser() &&
+          isValidId(projectId) &&
+          isValidId(entryId) &&
+          existing().ownerId == request.auth.uid &&
+          existing().projectId == projectId &&
+          isProjectOwner(projectId);
+
+        allow list: if isVerifiedUser() &&
+          isValidId(projectId) &&
+          existing().ownerId == request.auth.uid &&
+          isProjectOwner(projectId);
+
+        allow create: if isVerifiedUser() &&
+          isValidId(projectId) &&
+          isValidId(entryId) &&
+          isValidPromptEntry(incoming(), projectId) &&
+          incoming().usageCount == 0 &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isProjectOwnerAfter(projectId);
+
+        allow update: if isVerifiedUser() &&
+          isValidId(projectId) &&
+          isValidId(entryId) &&
+          isValidPromptEntry(incoming(), projectId) &&
+          existing().ownerId == request.auth.uid &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().projectId == existing().projectId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          isProjectOwner(projectId) && (
+            // Action: Edit entry title, short description, content, or order
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'description',
+              'content',
+              'order',
+              'updatedAt'
+            ]) ||
+            // Action: Increment entry copy counter
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'updatedAt']) &&
+              incoming().usageCount == existing().usageCount + 1
+            )
+          );
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(projectId) &&
+          isValidId(entryId) &&
+          existing().ownerId == request.auth.uid &&
+          existing().projectId == projectId &&
+          isProjectOwner(projectId);
+      }
+    }
+
+    // Legacy single prompts (retained for backward compatibility & migration)
     match /prompts/{promptId} {
       allow get: if isVerifiedUser() && isValidId(promptId) && existing().ownerId == request.auth.uid;
       allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
@@ -139,7 +345,6 @@ service cloud.firestore {
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          // Action: Edit prompt content and metadata
           (
             incoming().diff(existing()).affectedKeys().hasOnly([
               'title',
@@ -156,16 +361,13 @@ service cloud.firestore {
               isValidCollectionRef(incoming().collectionId)
             )
           ) ||
-          // Action: Toggle favorite flag
           (
             incoming().diff(existing()).affectedKeys().hasOnly(['isFavorite', 'updatedAt'])
           ) ||
-          // Action: Increment copy/usage counter
           (
             incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'updatedAt']) &&
             incoming().usageCount == existing().usageCount + 1
           ) ||
-          // Action: Unlink deleted collection
           (
             incoming().diff(existing()).affectedKeys().hasOnly(['collectionId', 'updatedAt']) &&
             incoming().collectionId == ''

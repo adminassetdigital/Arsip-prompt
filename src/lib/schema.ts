@@ -37,10 +37,59 @@ export const PROMPT_LIMITS = {
   COLLECTION_NAME_MAX: 60,
   TAGS_MAX_COUNT: 10,
   TAG_MAX_LENGTH: 32,
+  PROJECT_ENTRIES_MAX: 50,
+  ORDER_MAX: 1000,
   USAGE_MAX: 1000000,
 } as const;
 
-export interface PromptRecord {
+export interface PromptEntryRecord {
+  id: string;
+  ownerId: string;
+  projectId: string;
+  title: string;
+  description: string;
+  content: string;
+  order: number;
+  usageCount: number;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface ProjectRecord {
+  id: string;
+  ownerId: string;
+  title: string;
+  description: string;
+  category: PromptCategory;
+  targetModel: string;
+  collectionId: string;
+  tags: string[];
+  isFavorite: boolean;
+  promptCount: number;
+  usageCount: number;
+  createdAt: Timestamp | null;
+  updatedAt: Timestamp | null;
+}
+
+export interface PromptEntryInput {
+  id?: string;
+  title: string;
+  description: string;
+  content: string;
+}
+
+export interface ProjectInput {
+  title: string;
+  description: string;
+  category: PromptCategory;
+  targetModel: string;
+  collectionId: string;
+  tags: string[];
+  isFavorite?: boolean;
+  entries: PromptEntryInput[];
+}
+
+export interface LegacyPromptRecord {
   id: string;
   ownerId: string;
   title: string;
@@ -52,19 +101,6 @@ export interface PromptRecord {
   tags: string[];
   isFavorite: boolean;
   usageCount: number;
-  createdAt: Timestamp | null;
-  updatedAt: Timestamp | null;
-}
-
-export interface PromptInput {
-  title: string;
-  content: string;
-  description: string;
-  category: PromptCategory;
-  targetModel: string;
-  collectionId: string;
-  tags: string[];
-  isFavorite?: boolean;
 }
 
 export interface CollectionRecord {
@@ -112,17 +148,30 @@ export function sanitizeTags(rawTags: string[]): string[] {
   return cleaned;
 }
 
-export function sanitizePromptInput(input: PromptInput): {
+export function sanitizeEntryInput(entry: PromptEntryInput): {
+  id?: string;
   title: string;
+  description: string;
   content: string;
+} {
+  return {
+    id: entry.id,
+    title: entry.title.trim().slice(0, PROMPT_LIMITS.TITLE_MAX),
+    description: entry.description.trim().slice(0, PROMPT_LIMITS.DESCRIPTION_MAX),
+    content: entry.content.trim().slice(0, PROMPT_LIMITS.CONTENT_MAX),
+  };
+}
+
+export function sanitizeProjectInput(input: ProjectInput): {
+  title: string;
   description: string;
   category: PromptCategory;
   targetModel: string;
   collectionId: string;
   tags: string[];
+  entries: Array<{ id?: string; title: string; description: string; content: string }>;
 } {
   const title = input.title.trim().slice(0, PROMPT_LIMITS.TITLE_MAX);
-  const content = input.content.trim().slice(0, PROMPT_LIMITS.CONTENT_MAX);
   const description = input.description.trim().slice(0, PROMPT_LIMITS.DESCRIPTION_MAX);
   const category: PromptCategory = isValidCategory(input.category) ? input.category : 'Umum';
   const targetModel = input.targetModel.trim().slice(0, PROMPT_LIMITS.TARGET_MODEL_MAX);
@@ -134,15 +183,18 @@ export function sanitizePromptInput(input: PromptInput): {
       ? rawColId
       : '';
   const tags = sanitizeTags(input.tags);
+  const entries = input.entries
+    .slice(0, PROMPT_LIMITS.PROJECT_ENTRIES_MAX)
+    .map(sanitizeEntryInput);
 
   return {
     title,
-    content,
     description,
     category,
     targetModel,
     collectionId,
     tags,
+    entries,
   };
 }
 
@@ -201,55 +253,77 @@ export function formatRelativeTimeId(timestamp: Timestamp | null): string {
   });
 }
 
-export const STARTER_PROMPTS: PromptInput[] = [
+export const STARTER_PROJECTS: ProjectInput[] = [
   {
-    title: 'Ringkasan Artikel Terstruktur',
+    title: 'Alur Riset & Ringkasan Artikel',
+    description: 'Kumpulan prompt berurutan untuk membedah artikel panjang menjadi poin keputusan dan draf tulisan.',
     category: 'Riset',
     targetModel: 'Gemini',
     collectionId: '',
-    description: 'Mengubah artikel atau laporan panjang menjadi poin-poin keputusan yang mudah dipindai.',
-    tags: ['ringkasan', 'riset', 'artikel'],
-    content:
-      'Bertindaklah sebagai analis riset. Ringkas teks berikut dalam bahasa Indonesia yang ringkas dan objektif.\n\nFormat keluaran:\n1. Gagasan Utama (maksimal 2 kalimat)\n2. 5 Poin Penting\n3. Fakta atau Angka Kunci\n4. Pertanyaan Lanjutan yang Perlu Diverifikasi\n\nTeks:\n{{teks_artikel}}',
+    tags: ['riset', 'ringkasan', 'artikel'],
+    entries: [
+      {
+        title: 'Ringkasan Eksekutif',
+        description: 'Mengambil inti gagasan, fakta angka, dan poin utama dari teks panjang.',
+        content:
+          'Bertindaklah sebagai analis riset. Ringkas teks berikut dalam bahasa Indonesia yang ringkas dan objektif.\n\nFormat keluaran:\n1. Gagasan Utama (maksimal 2 kalimat)\n2. 5 Poin Penting\n3. Fakta atau Angka Kunci\n\nTeks:\n{{teks_artikel}}',
+      },
+      {
+        title: 'Daftar Pertanyaan Kritis',
+        description: 'Mengidentifikasi celah informasi dan hal yang perlu diverifikasi ulang.',
+        content:
+          'Berdasarkan ringkasan berikut, susun 5 pertanyaan kritis yang perlu diverifikasi sebelum mengambil keputusan.\n\nRingkasan:\n{{ringkasan}}',
+      },
+    ],
   },
   {
-    title: 'Tinjauan Kode & Deteksi Bug',
+    title: 'Review & Perbaikan Kode',
+    description: 'Dua prompt praktis untuk memeriksa potensi bug lalu menyusun refactor yang lebih bersih.',
     category: 'Pemrograman',
     targetModel: 'Claude',
     collectionId: '',
-    description: 'Minta audit singkat atas potongan kode untuk mencari potensi bug, performa, dan keterbacaan.',
-    tags: ['code-review', 'debugging'],
-    content:
-      'Lakukan tinjauan kode untuk cuplikan {{bahasa_pemrograman}} di bawah ini.\n\nFokus pada:\n- Potensi bug logika atau edge case\n- Masalah performa atau kebocoran memori\n- Saran perbaikan yang langsung bisa diterapkan (sertakan contoh kode)\n\nKode:\n{{kode}}',
+    tags: ['code-review', 'debugging', 'refactor'],
+    entries: [
+      {
+        title: 'Audit Bug & Edge Case',
+        description: 'Mendeteksi kesalahan logika, bottleneck performa, dan kondisi batas yang terlewat.',
+        content:
+          'Lakukan tinjauan kode untuk cuplikan {{bahasa_pemrograman}} di bawah ini.\n\nFokus pada:\n- Potensi bug logika atau edge case\n- Masalah performa atau kebocoran memori\n- Saran perbaikan yang langsung bisa diterapkan\n\nKode:\n{{kode}}',
+      },
+      {
+        title: 'Rancang Unit Test',
+        description: 'Menyusun skenario pengujian otomatis untuk memastikan perbaikan aman.',
+        content:
+          'Buatkan daftar kasus uji (unit test) untuk fungsi {{nama_fungsi}} menggunakan {{framework_test}}.\nSertakan kasus normal, input kosong, dan kondisi error.',
+      },
+    ],
   },
   {
-    title: 'Draf Email Profesional',
-    category: 'Menulis',
-    targetModel: 'ChatGPT',
-    collectionId: '',
-    description: 'Menyusun email kerja yang sopan, jelas, dan langsung ke inti pesan.',
-    tags: ['email', 'komunikasi'],
-    content:
-      'Tuliskan email profesional dengan nada {{nada_bahasa}} kepada {{penerima}}.\n\nTujuan email: {{tujuan_email}}\nPoin penting yang wajib disampaikan:\n- {{poin_utama}}\n\nJaga agar panjang email tetap ringkas (maksimal 180 kata) dengan penutup yang jelas.',
-  },
-  {
-    title: 'Brief Desain Antarmuka Produk',
-    category: 'Desain',
-    targetModel: 'Gemini',
-    collectionId: '',
-    description: 'Membantu menyusun struktur halaman, alur pengguna, dan hierarki informasi sebelum membuat mockup.',
-    tags: ['ui-ux', 'brief'],
-    content:
-      'Bantu susun brief desain antarmuka untuk fitur {{nama_fitur}} pada aplikasi {{jenis_aplikasi}}.\n\nSertakan:\n1. Masalah pengguna yang ingin diselesaikan\n2. Alur interaksi utama (maksimal 5 langkah)\n3. Struktur tata letak layar\n4. Keadaan penting yang harus dirancang (kosong, memuat, error)',
-  },
-  {
-    title: 'Sudut Pandang Konten Produk',
+    title: 'Kampanye Peluncuran Produk',
+    description: 'Rangkaian prompt pemasaran dari penentuan sudut pesan hingga draf email pengumuman.',
     category: 'Pemasaran',
     targetModel: 'ChatGPT',
     collectionId: '',
-    description: 'Merancang ide variasi pesan pemasaran untuk menguji respons audiens yang berbeda.',
-    tags: ['copywriting', 'kampanye'],
-    content:
-      'Buatkan 5 sudut pandang pesan pemasaran untuk produk {{nama_produk}} yang ditujukan kepada {{target_audiens}}.\n\nUntuk setiap sudut pandang, tuliskan:\n- Judul utama singkat\n- Alasan mengapa relevan bagi audiens\n- Ajakan bertindak (CTA) yang natural\n\nHindari bahasa berlebihan atau janji yang tidak realistis.',
+    tags: ['kampanye', 'copywriting', 'email'],
+    entries: [
+      {
+        title: 'Sudut Pandang Pesan',
+        description: 'Membuat 5 pendekatan headline dan ajakan bertindak sesuai audiens.',
+        content:
+          'Buatkan 5 sudut pandang pesan pemasaran untuk produk {{nama_produk}} yang ditujukan kepada {{target_audiens}}.\n\nUntuk setiap sudut pandang, tuliskan:\n- Judul utama singkat\n- Alasan mengapa relevan bagi audiens\n- Ajakan bertindak (CTA) yang natural',
+      },
+      {
+        title: 'Email Pengumuman Singkat',
+        description: 'Menulis email peluncuran yang ringkas dan jelas tanpa bahasa berlebihan.',
+        content:
+          'Tuliskan email pengumuman peluncuran {{nama_produk}} dengan nada {{nada_bahasa}} untuk {{target_audiens}}.\nPanjang maksimal 160 kata, dengan satu tombol CTA menuju {{tujuan_cta}}.',
+      },
+      {
+        title: 'Ringkasan Posting Media Sosial',
+        description: 'Mengadaptasi pesan utama ke caption pendek untuk Instagram atau LinkedIn.',
+        content:
+          'Ubah pesan peluncuran {{nama_produk}} berikut menjadi 3 variasi caption media sosial yang ringkas dan mudah dibaca.\n\nPesan utama:\n{{pesan_utama}}',
+      },
+    ],
   },
 ];
